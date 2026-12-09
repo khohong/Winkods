@@ -1,7 +1,7 @@
 import os
 
 LM_URL = os.environ.get("LM_URL", "http://127.0.0.1:1234/v1")
-MODEL = os.environ.get("LM_MODEL", "")  # 비우면 /v1/models 첫 번째 모델 사용
+MODEL = os.environ.get("LM_MODEL", "qwen-3.6-annihilated")  # 빈 문자열이면 /v1/models 첫 번째 모델 사용
 HOST = os.environ.get("HOST", "0.0.0.0")  # 폰에서 접속하려면 0.0.0.0
 PORT = int(os.environ.get("PORT", "8000"))
 DB_PATH = os.environ.get("DB_PATH", os.path.join(os.path.dirname(__file__), "chat.db"))
