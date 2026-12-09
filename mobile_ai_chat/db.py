@@ -17,6 +17,8 @@ def init():
             session TEXT NOT NULL, role TEXT NOT NULL,
             content TEXT NOT NULL, ts REAL NOT NULL);
         CREATE INDEX IF NOT EXISTS idx_msg_session ON messages(session, id);
+        CREATE TABLE IF NOT EXISTS affection(
+            skey TEXT PRIMARY KEY, value INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS summaries(
             session TEXT PRIMARY KEY, summary TEXT NOT NULL,
             upto_id INTEGER NOT NULL, ts REAL NOT NULL);
@@ -45,3 +47,19 @@ def set_summary(session, summary, upto_id):
     with conn() as c:
         c.execute("INSERT OR REPLACE INTO summaries VALUES(?,?,?,?)",
                   (session, summary, upto_id, time.time()))
+
+
+def skey(session, char_id):
+    """대화/요약/호감도는 (세션, 캐릭터) 단위로 분리."""
+    return f"{session}::{char_id}"
+
+
+def get_aff(key, default):
+    with conn() as c:
+        r = c.execute("SELECT value FROM affection WHERE skey=?", (key,)).fetchone()
+        return r["value"] if r else default
+
+
+def set_aff(key, v):
+    with conn() as c:
+        c.execute("INSERT OR REPLACE INTO affection VALUES(?,?)", (key, max(0, min(100, v))))

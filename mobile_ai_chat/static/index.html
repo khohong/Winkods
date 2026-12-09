@@ -1,20 +1,59 @@
 <!DOCTYPE html><html lang="ko"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>툴이</title>
+<title>캐릭터 챗</title>
 <style>
 body{margin:0;font:16px system-ui;background:#111;color:#eee;display:flex;flex-direction:column;height:100dvh}
+header{display:flex;gap:8px;align-items:center;padding:10px;padding-top:max(10px,env(safe-area-inset-top));background:#1a1a1a}
+select,input,textarea{font-size:16px;padding:8px;border-radius:10px;border:0;background:#262626;color:#eee}
+select{flex:1}
+#aff{flex:1.2;font-size:13px;color:#ffb3c1}
+#bar{height:6px;border-radius:3px;background:#333;margin-top:3px}#fill{height:100%;border-radius:3px;background:#ff6b8b;width:0}
 #log{flex:1;overflow:auto;padding:12px}
 .m{max-width:80%;margin:6px 0;padding:8px 12px;border-radius:14px;white-space:pre-wrap}
 .user{background:#2b5fd9;margin-left:auto}.assistant{background:#2a2a2a}
-form{display:flex;gap:8px;padding:10px;padding-bottom:max(10px,env(safe-area-inset-bottom))}
-input{flex:1;font-size:16px;padding:10px;border-radius:10px;border:0;background:#222;color:#eee}
-button{padding:10px 16px;border:0;border-radius:10px;background:#2b5fd9;color:#fff}
-</style></head><body><div id="log"></div>
+form#f{display:flex;gap:8px;padding:10px;padding-bottom:max(10px,env(safe-area-inset-bottom))}
+#t{flex:1}
+button{padding:8px 14px;border:0;border-radius:10px;background:#2b5fd9;color:#fff;font-size:15px}
+button.s{background:#333}
+dialog{background:#1e1e1e;color:#eee;border:0;border-radius:14px;width:min(92vw,420px)}
+dialog label{display:block;margin:8px 0 3px;font-size:13px;color:#aaa}
+dialog input,dialog textarea{width:100%;box-sizing:border-box}
+</style></head><body>
+<header><select id="c"></select><div id="aff"><span id="affn"></span><div id="bar"><div id="fill"></div></div></div><button class="s" id="add">＋</button></header>
+<div id="log"></div>
 <form id="f"><input id="t" autocomplete="off" placeholder="말 걸기..."><button>전송</button></form>
+<dialog id="dlg"><form method="dialog" id="nf">
+<label>이름</label><input name="name" required maxlength="20">
+<label>성격 소개 (너는 …이다.)</label><textarea name="intro" rows="3" required></textarea>
+<label>말투 규칙 (한 줄에 하나)</label><textarea name="style" rows="2" placeholder="1~3문장&#10;반말"></textarea>
+<label>핵심 규칙 (한 줄에 하나)</label><textarea name="rules" rows="2"></textarea>
+<label>말투 예시 (한 줄에 "사용자말 => 캐릭터답")</label><textarea name="examples" rows="3"></textarea>
+<p><button type="submit" id="save">저장</button> <button type="button" class="s" onclick="dlg.close()">취소</button></p>
+</form></dialog>
 <script>
-const S=localStorage.s||(localStorage.s='s'+Date.now()),log=document.getElementById('log');
+const S=localStorage.s||(localStorage.s='s'+Date.now()),$=id=>document.getElementById(id);
+const log=$('log'),sel=$('c');
 const add=(r,c)=>{const d=document.createElement('div');d.className='m '+r;d.textContent=c;log.append(d);log.scrollTop=1e9;return d};
-fetch('/api/history?session='+S).then(r=>r.json()).then(h=>h.forEach(m=>add(m.role,m.content)));
-f.onsubmit=async e=>{e.preventDefault();const v=t.value.trim();if(!v)return;t.value='';add('user',v);const w=add('assistant','…');
- try{const r=await(await fetch('/api/chat',{method:'POST',body:JSON.stringify({session:S,message:v})})).json();w.textContent=r.reply||r.error}catch(x){w.textContent='연결 오류'}};
+const setAff=v=>{$('affn').textContent='♥ 호감도 '+v;$('fill').style.width=v+'%'};
+let chars=[];
+async function loadChars(pick){
+  chars=await(await fetch('/api/characters?session='+S)).json();
+  sel.innerHTML=chars.map(c=>`<option value="${c.id}">${c.name}</option>`).join('');
+  sel.value=pick||localStorage.c||chars[0].id; await switchChar();
+}
+async function switchChar(){
+  localStorage.c=sel.value;log.innerHTML='';
+  const h=await(await fetch(`/api/history?session=${S}&character=${sel.value}`)).json();
+  h.forEach(m=>add(m.role,m.content));
+  setAff((chars.find(c=>c.id==sel.value)||{}).affection||0);
+}
+sel.onchange=async()=>{chars=await(await fetch('/api/characters?session='+S)).json();switchChar()};
+$('f').onsubmit=async e=>{e.preventDefault();const v=$('t').value.trim();if(!v)return;$('t').value='';add('user',v);const w=add('assistant','…');
+ try{const r=await(await fetch('/api/chat',{method:'POST',body:JSON.stringify({session:S,character:sel.value,message:v})})).json();
+  w.textContent=r.reply||r.error;if(r.affection!=null)setAff(r.affection)}catch(x){w.textContent='연결 오류'}};
+$('add').onclick=()=>$('dlg').showModal();
+$('nf').onsubmit=async e=>{const d=Object.fromEntries(new FormData($('nf')));
+ const r=await(await fetch('/api/characters',{method:'POST',body:JSON.stringify(d)})).json();
+ if(r.id){$('nf').reset();loadChars(r.id)}else alert(r.error)};
+loadChars();
 </script></body></html>

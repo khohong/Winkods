@@ -3,27 +3,25 @@
 
   python3 server.py            → http://<맥미니IP>:8000  (폰 브라우저로 접속)
 API:
-  POST /api/chat   {"session":"s1","message":"도와줄래?"} → {"reply": "..."}
-  GET  /api/history?session=s1
+  GET  /api/characters?session=s1          → [{id,name,affection}]
+  POST /api/characters {name,intro,style,rules,examples} → 새 캐릭터 저장
+  POST /api/chat {"session":"s1","character":"tuli","message":"도와줄래?"} → {"reply","affection"}
+  GET  /api/history?session=s1&character=tuli
 """
 import json, os, re, sys, urllib.request, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-import config, db
+import characters as chars, config, db
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-PERSONA = json.load(open(os.path.join(HERE, "persona.json"), encoding="utf-8"))
 
 # 설교/면책 감지 → 폐기 후 재생성
 BAD = re.compile(r"(저는\s*AI|AI\s*(라서|로서|어시스턴트)|인공지능|언어\s*모델|죄송(합니다|해요)|도와드리|말씀드리|드리겠습니다|입니다\.|습니다[.!?]?$)")
 THINK = re.compile(r"<think>.*?</think>", re.S)
 
 
-def build_system(summary=""):
-    s = PERSONA["system_template"].format(name=PERSONA["name"])
-    if summary:
-        s += "\n\n[지금까지의 상황 요약]\n" + summary
-    return s
+def build_system(c=None, summary="", aff=None):
+    return chars.build_system(c or chars.default(), summary, aff)
 
 
 def lm(messages, **over):
@@ -45,7 +43,7 @@ def get_model():
     return _model
 
 
-def maybe_summarize(session, hist):
+def maybe_summarize(key, hist, c):
     """사용자 턴이 SUMMARY_EVERY의 배수가 될 때, 최근 N턴 이전 내용을 요약."""
     users = sum(1 for m in hist if m["role"] == "user")
     if users == 0 or users % config.SUMMARY_EVERY:
@@ -53,34 +51,38 @@ def maybe_summarize(session, hist):
     old = hist[:-config.RECENT_TURNS * 2]
     if not old:
         return
-    prev, _ = db.get_summary(session)
-    text = "\n".join(f"{'사용자' if m['role']=='user' else PERSONA['name']}: {m['content']}" for m in old)
+    prev, _ = db.get_summary(key)
+    text = "\n".join(f"{'사용자' if m['role']=='user' else c['name']}: {m['content']}" for m in old)
     prompt = (f"이전 요약: {prev or '없음'}\n\n대화:\n{text}\n\n"
               "지금까지 상황을 한 문장으로 요약해줘. 요약만 출력.")
     try:
         s = lm([{"role": "user", "content": prompt}], temperature=0.3, max_tokens=120, stop=None)
         if s:
-            db.set_summary(session, s, old[-1]["id"])
+            db.set_summary(key, s, old[-1]["id"])
     except Exception as e:
         print("summary failed:", e, file=sys.stderr)
 
 
-def chat(session, message):
-    db.add(session, "user", message)
-    hist = db.history(session)
-    summary, _ = db.get_summary(session)
+def chat(session, char_id, message):
+    c = chars.get(char_id)
+    key = db.skey(session, char_id)
+    db.add(key, "user", message)
+    aff = max(0, min(100, db.get_aff(key, c["affection"]["start"]) + chars.delta(c, message)))
+    db.set_aff(key, aff)
+    hist = db.history(key)
+    summary, _ = db.get_summary(key)
     recent = hist[-config.RECENT_TURNS * 2:]
-    msgs = [{"role": "system", "content": build_system(summary)}] + \
+    msgs = [{"role": "system", "content": build_system(c, summary, aff)}] + \
            [{"role": m["role"], "content": m["content"]} for m in recent]
     reply = ""
     for _ in range(config.REGEN_TRIES + 1):
         reply = lm(msgs)
-        reply = re.sub(rf"^{re.escape(PERSONA['name'])}\s*:\s*", "", reply)
+        reply = re.sub(rf"^{re.escape(c['name'])}\s*:\s*", "", reply)
         if reply and not BAD.search(reply):
             break
-    db.add(session, "assistant", reply)
-    maybe_summarize(session, db.history(session))
-    return reply
+    db.add(key, "assistant", reply)
+    maybe_summarize(key, db.history(key), c)
+    return reply, aff
 
 
 class H(BaseHTTPRequestHandler):
@@ -94,19 +96,35 @@ class H(BaseHTTPRequestHandler):
 
     def do_GET(self):
         u = urllib.parse.urlparse(self.path)
+        q = {k: v[0] for k, v in urllib.parse.parse_qs(u.query).items()}
+        s = q.get("session", "default")
+        if u.path == "/api/characters":
+            out = [{"id": c["id"], "name": c["name"],
+                    "affection": db.get_aff(db.skey(s, c["id"]), c["affection"]["start"])}
+                   for c in chars.load_all().values()]
+            return self._send(200, out)
         if u.path == "/api/history":
-            s = urllib.parse.parse_qs(u.query).get("session", ["default"])[0]
-            return self._send(200, [{"role": m["role"], "content": m["content"]} for m in db.history(s)])
+            cid = q.get("character", chars.default()["id"])
+            chars.get(cid)  # id 검증
+            return self._send(200, [{"role": m["role"], "content": m["content"]}
+                                    for m in db.history(db.skey(s, cid))])
         if u.path in ("/", "/index.html"):
             return self._send(200, open(os.path.join(HERE, "static", "index.html"), "rb").read(), "text/html")
         self._send(404, {"error": "not found"})
 
     def do_POST(self):
-        if self.path != "/api/chat":
-            return self._send(404, {"error": "not found"})
         try:
             b = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
-            self._send(200, {"reply": chat(b.get("session", "default"), b["message"])})
+            if self.path == "/api/chat":
+                reply, aff = chat(b.get("session", "default"),
+                                  b.get("character") or chars.default()["id"], b["message"])
+                return self._send(200, {"reply": reply, "affection": aff})
+            if self.path == "/api/characters":
+                c = chars.create(b)
+                return self._send(200, {"id": c["id"], "name": c["name"]})
+            self._send(404, {"error": "not found"})
+        except (KeyError, ValueError) as e:
+            self._send(400, {"error": f"bad request: {e}"})
         except Exception as e:
             self._send(500, {"error": str(e)})
 
